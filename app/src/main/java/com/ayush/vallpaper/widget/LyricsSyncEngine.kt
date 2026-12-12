@@ -73,6 +73,10 @@ class LyricsSyncEngine(
                 context,
                 LyricsWidgetStore.read(context)
             )
+            while (currentCoroutineContext().isActive && hasWidgets() && trackRepository.currentTrack.value?.id == track.id) {
+                LyricsWidgetReceiver.updateLyrics(context, LyricsWidgetStore.read(context))
+                delay(1000L)
+            }
             return
         }
 
@@ -155,6 +159,7 @@ class LyricsSyncEngine(
                 250L
             }
 
+            if (now - lastLogAt < 50L) LyricsWidgetReceiver.updateLyrics(context, LyricsWidgetStore.read(context))
             delay(delayMs)
         }
     }
