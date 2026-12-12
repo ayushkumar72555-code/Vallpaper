@@ -6,6 +6,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
 
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <application
         android:name=".VallpaperApplication"
         android:allowBackup="true"
@@ -54,6 +58,9 @@
                 android:resource="@xml/lyrics_widget_info" />
         </receiver>
 
+        <activity android:name=".visualizer.VisualizerConfigActivity" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter></activity>
+        <service android:name=".visualizer.VisualizerService" android:exported="false" android:foregroundServiceType="microphone"/>
+        <receiver android:name=".visualizer.VisualizerWidget" android:label="Audio Visualizer" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/visualizer_widget_info"/></receiver>
     </application>
 
 </manifest>
