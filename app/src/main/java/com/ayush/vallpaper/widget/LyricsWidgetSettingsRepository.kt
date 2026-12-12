@@ -26,10 +26,10 @@ data class LyricsWidgetSettings(
     }
 }
 
-class LyricsWidgetSettingsRepository(context: Context, widgetId: Int? = null) {
+class LyricsWidgetSettingsRepository(context: Context) {
 
     private val preferences = context.applicationContext.getSharedPreferences(
-        if (widgetId == null) "lyrics_widget_settings" else "lyrics_widget_settings_$widgetId",
+        "lyrics_widget_settings",
         Context.MODE_PRIVATE
     )
 

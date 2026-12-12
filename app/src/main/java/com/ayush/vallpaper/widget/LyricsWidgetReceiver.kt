@@ -1,91 +1,107 @@
 package com.ayush.vallpaper.widget
+
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
-import android.content.*
-import android.os.Bundle
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.view.View
 import android.widget.RemoteViews
+import com.ayush.vallpaper.MainActivity
 import com.ayush.vallpaper.R
 import com.ayush.vallpaper.VallpaperApplication
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
+
 class LyricsWidgetReceiver : AppWidgetProvider() {
+
     override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context,intent)
-        val repo = (context.applicationContext as VallpaperApplication).trackRepository
-        when(intent.action) {
-            "com.ayush.vallpaper.PREV" -> repo.skipToPrevious()
-            "com.ayush.vallpaper.PLAY" -> repo.togglePlayPause()
-            "com.ayush.vallpaper.NEXT" -> repo.skipToNext()
+        super.onReceive(context, intent)
+    }
+
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray
+    ) {
+        val settings = LyricsWidgetSettingsRepository(context).read()
+        val initial = createViews(context, settings).apply {
+            applyCommonAppearance(this, settings)
+            setOnClickPendingIntent(
+                R.id.lyrics_widget_root,
+                openAppPendingIntent(context)
+            )
         }
+
+        if (isAnimated(settings)) {
+            setAnimatedBufferText(
+                initial,
+                0,
+                "PLAY MUSIC TO SHOW LYRICS"
+            )
+            setAnimatedBufferText(
+                initial,
+                1,
+                "PLAY MUSIC TO SHOW LYRICS"
+            )
+            applyAnimatedWidgetSettings(initial, settings)
+            initial.setDisplayedChild(R.id.lyrics_widget_current_flipper, 0)
+            activeBuffer.set(0)
+        } else {
+            setStaticCurrentText(initial, "PLAY MUSIC TO SHOW LYRICS")
+            applyWidgetSettings(initial, settings)
+        }
+
+        appWidgetManager.updateAppWidget(appWidgetIds, initial)
+
+        (context.applicationContext as? VallpaperApplication)
+            ?.startLyricsWidgetSync()
     }
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        (context.applicationContext as VallpaperApplication).startLyricsWidgetSync()
-        refreshAppearance(context)
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        (context.applicationContext as? VallpaperApplication)
+            ?.startLyricsWidgetSync()
     }
-    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) { refreshAppearance(context) }
-    override fun onDeleted(context: Context, ids: IntArray) { ids.forEach { context.deleteSharedPreferences("lyrics_widget_settings_$it"); buffers.remove(it) } }
-    override fun onDisabled(context: Context) { (context.applicationContext as VallpaperApplication).stopLyricsWidgetSync() }
+
+    override fun onDisabled(context: Context) {
+        (context.applicationContext as? VallpaperApplication)
+            ?.stopLyricsWidgetSync()
+        super.onDisabled(context)
+    }
+
     companion object {
-        private val buffers = java.util.concurrent.ConcurrentHashMap<Int,Int>()
-        private val lines = java.util.concurrent.ConcurrentHashMap<Int,String>()
-        private val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main)
-        fun refreshAppearance(context: Context) { scope.launch { updateFull(context,LyricsWidgetStore.read(context)) } }
-        fun updateFull(context: Context,state: LyricsWidgetState) = render(context,state,true)
-        fun updateLyrics(context: Context,state: LyricsWidgetState) = render(context,state,false)
-        @Synchronized private fun render(context: Context,state: LyricsWidgetState,full: Boolean) {
-            val manager=AppWidgetManager.getInstance(context)
-            val repo=(context.applicationContext as VallpaperApplication).trackRepository
-            val track=repo.currentTrack.value
-            val title=track?.title ?: state.title
-            val artist=track?.artist ?: state.artist
-            val art=track?.artworkUrl ?: state.artworkUrl
-            val bitmap=runCatching { if(art.isBlank()) null else context.contentResolver.openInputStream(android.net.Uri.parse(art))?.use { android.graphics.BitmapFactory.decodeStream(it) }?.let { android.graphics.Bitmap.createScaledBitmap(it,96,96,true) } }.getOrNull()
-            for(id in manager.getAppWidgetIds(ComponentName(context,LyricsWidgetReceiver::class.java))) {
-                val options=manager.getAppWidgetOptions(id)
-                val height=options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,180)
-                val small=height<120
-                val large=height>=260
-                val settings=LyricsWidgetSettingsRepository(context,id).read()
-                val layout=when {
-                    small -> R.layout.widget_small
-                    large -> when(settings.transition) { LyricsWidgetSettings.TRANSITION_FADE -> R.layout.widget_large_fade; LyricsWidgetSettings.TRANSITION_SLIDE -> R.layout.widget_large_slide; else -> R.layout.widget_large }
-                    else -> when(settings.transition) { LyricsWidgetSettings.TRANSITION_FADE -> R.layout.widget_medium_fade; LyricsWidgetSettings.TRANSITION_SLIDE -> R.layout.widget_medium_slide; else -> R.layout.widget_medium }
-                }
-                val views=RemoteViews(context.packageName,layout)
-                val color=parseColor(settings.lyricColorHex,android.graphics.Color.WHITE)
-                if(small) {
-                    val bg=when(settings.backgroundMode){ LyricsWidgetSettings.BACKGROUND_BLUR -> parseColor(settings.blurColorHex,0xB3000000.toInt()); LyricsWidgetSettings.BACKGROUND_OPAQUE -> parseColor(settings.opaqueColorHex,android.graphics.Color.BLACK); else -> android.graphics.Color.TRANSPARENT }
-                    applyWidgetBackground(views,bg)
-                } else {
-                    applyCommonAppearance(views,settings)
-                    val line=state.currentLine.ifBlank { if(title.isBlank()) "Play music to show lyrics" else "Lyrics unavailable" }
-                    if(settings.transition==LyricsWidgetSettings.TRANSITION_NONE) { setStaticCurrentText(views,line); applyWidgetSettings(views,settings) }
-                    else {
-                        val changed=lines.put(id,line)!=line
-                        val buffer=if(full) 0 else if(changed) 1-(buffers[id]?:0) else buffers[id]?:0
-                        if(full) { setAnimatedBufferText(views,0,line); setAnimatedBufferText(views,1,line) } else setAnimatedBufferText(views,buffer,line)
-                        applyAnimatedWidgetSettings(views,settings)
-                        if(full||changed) views.setDisplayedChild(R.id.lyrics_widget_current_flipper,buffer)
-                        buffers[id]=buffer
-                    }
-                    if(large) { views.setTextViewText(R.id.widget_previous_line,state.previousLine); views.setTextColor(R.id.widget_previous_line,color) }
-                }
-                views.setTextViewText(R.id.widget_title,title.ifBlank { "Not playing" })
-                views.setTextViewText(R.id.widget_artist,artist)
-                views.setTextColor(R.id.widget_title,color); views.setTextColor(R.id.widget_artist,color)
-                if(bitmap!=null) views.setImageViewBitmap(R.id.widget_art,bitmap) else views.setImageViewResource(R.id.widget_art,android.R.drawable.ic_media_play)
-                val playing=repo.currentPlaybackState()==android.media.session.PlaybackState.STATE_PLAYING
-                views.setImageViewResource(R.id.widget_play,if(playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play)
-                val duration=track?.durationMs ?: state.durationMs
-                val position=repo.currentPlaybackPositionMs() ?: state.positionMs
-                views.setProgressBar(R.id.widget_progress,1000,if(duration>0) (position.toDouble()/duration*1000).toInt().coerceIn(0,1000) else 0,false)
-                for((view,action) in listOf(R.id.widget_previous to "PREV",R.id.widget_play to "PLAY",R.id.widget_next to "NEXT")) {
-                    views.setOnClickPendingIntent(view,PendingIntent.getBroadcast(context,view,Intent(context,LyricsWidgetReceiver::class.java).setAction("com.ayush.vallpaper."+action),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-                }
-                views.setOnClickPendingIntent(R.id.widget_config,PendingIntent.getActivity(context,id,Intent(context,WidgetConfigActivity::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-                if(full) manager.updateAppWidget(id,views) else manager.partiallyUpdateAppWidget(id,views)
+
+        private val activeBuffer = AtomicInteger(0)
+
+        fun updateFull(context: Context, state: LyricsWidgetState) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, LyricsWidgetReceiver::class.java)
+            )
+            if (ids.isEmpty()) return
+
+            val settings = LyricsWidgetSettingsRepository(context).read()
+            val views = createViews(context, settings).apply {
+                applyCommonAppearance(this, settings)
+                setOnClickPendingIntent(
+                    R.id.lyrics_widget_root,
+                    openAppPendingIntent(context)
+                )
             }
+
+            if (isAnimated(settings)) {
+                val line = state.currentLine.ifBlank { "Lyrics unavailable" }
+                setAnimatedBufferText(views, 0, line)
+                setAnimatedBufferText(views, 1, line)
+            }
+
+            manager.updateAppWidget(ids, views)
         }
+
         private fun applyCommonAppearance(
             views: RemoteViews,
             settings: LyricsWidgetSettings
@@ -151,6 +167,78 @@ class LyricsWidgetReceiver : AppWidgetProvider() {
             }
 
 
+        private fun actionPendingIntent(
+            context: Context,
+            action: String,
+            requestCode: Int
+        ): android.app.PendingIntent {
+            val intent = Intent(context, LyricsWidgetReceiver::class.java).setAction(action)
+            return android.app.PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+
+        fun updateLyrics(context: Context, state: LyricsWidgetState) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, LyricsWidgetReceiver::class.java)
+            )
+            if (ids.isEmpty()) return
+
+            val settings = LyricsWidgetSettingsRepository(context).read()
+            val views = createViews(context, settings)
+
+            applyCommonAppearance(views, settings)
+
+            if (isAnimated(settings)) {
+                val targetBuffer = 1 - activeBuffer.get()
+                setAnimatedBufferText(
+                    views,
+                    targetBuffer,
+                    state.currentLine.ifBlank { "Lyrics unavailable" }
+                )
+
+                applyAnimatedWidgetSettings(views, settings)
+    
+                views.setDisplayedChild(
+                    R.id.lyrics_widget_current_flipper,
+                    targetBuffer
+                )
+                activeBuffer.set(targetBuffer)
+            } else {
+                setStaticCurrentText(
+                    views,
+                    state.currentLine.ifBlank { "Lyrics unavailable" }
+                )
+                applyWidgetSettings(views, settings)
+            }
+
+            manager.partiallyUpdateAppWidget(ids, views)
+        }
+
+
+        private fun createViews(
+            context: Context,
+            settings: LyricsWidgetSettings
+        ): RemoteViews {
+            val layout = when (settings.transition) {
+                LyricsWidgetSettings.TRANSITION_FADE ->
+                    R.layout.lyrics_widget_layout_fade
+                LyricsWidgetSettings.TRANSITION_SLIDE ->
+                    R.layout.lyrics_widget_layout_slide
+                else ->
+                    R.layout.lyrics_widget_layout
+            }
+            return RemoteViews(context.packageName, layout)
+        }
+
+        private fun isAnimated(settings: LyricsWidgetSettings): Boolean =
+            settings.transition != LyricsWidgetSettings.TRANSITION_NONE
 
         private fun setStaticCurrentText(
             views: RemoteViews,
@@ -249,6 +337,57 @@ class LyricsWidgetReceiver : AppWidgetProvider() {
                 else -> 0
             }
 
+        fun refreshAppearance(context: Context) {
+            CoroutineScope(Dispatchers.IO).launch {
+                val state = LyricsWidgetStore.read(context)
+                val manager = AppWidgetManager.getInstance(context)
+                val ids = manager.getAppWidgetIds(
+                    ComponentName(context, LyricsWidgetReceiver::class.java)
+                )
+                if (ids.isEmpty()) return@launch
 
+                val settings = LyricsWidgetSettingsRepository(context).read()
+                val views = createViews(context, settings).apply {
+                    applyCommonAppearance(this, settings)
+                    setOnClickPendingIntent(
+                        R.id.lyrics_widget_root,
+                        openAppPendingIntent(context)
+                    )
+                }
+
+                if (isAnimated(settings)) {
+                    val line = state.currentLine.ifBlank { "Lyrics unavailable" }
+                    setAnimatedBufferText(views, 0, line)
+                    setAnimatedBufferText(views, 1, line)
+                    applyAnimatedWidgetSettings(views, settings)
+                            views.setDisplayedChild(
+                        R.id.lyrics_widget_current_flipper,
+                        0
+                    )
+                    activeBuffer.set(0)
+                } else {
+                    setStaticCurrentText(
+                        views,
+                        state.currentLine.ifBlank { "Lyrics unavailable" }
+                    )
+                    applyWidgetSettings(views, settings)
+                }
+
+                manager.updateAppWidget(ids, views)
+            }
+        }
+
+        private fun openAppPendingIntent(context: Context): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            return PendingIntent.getActivity(
+                context,
+                1001,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
     }
 }
